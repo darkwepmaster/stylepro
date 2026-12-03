@@ -1,0 +1,150 @@
+# StylePro — plataforma completa en una sola VM (Oracle Cloud Always Free u otro VPS con Docker).
+# Uso:   cp .env.example .env  (editar)  ->  docker compose --profile mysql up -d --build
+# Perfil "mysql": levanta MySQL en un contenedor (gratis). Si usa una base externa (p. ej. Aiven de pago) omita el perfil y defina DB_HOST/DB_PORT/DB_SSL.
+name: stylepro
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "5" }   # rotación automática de logs de contenedores
+
+x-db-env: &db-env
+  DB_HOST: ${DB_HOST:-mysql}
+  DB_PORT: ${DB_PORT:-3306}
+  DB_NAME: ${DB_NAME:-stylepro}
+  DB_USER: ${DB_USER:-stylepro}
+  DB_PASSWORD: ${DB_PASSWORD}
+
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: stylepro-mysql
+    profiles: ["mysql"]
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-stylepro}
+      MYSQL_USER: ${DB_USER:-stylepro}
+      MYSQL_PASSWORD: ${DB_PASSWORD}
+      DB_NAME: ${DB_NAME:-stylepro}
+      DB_RO_PASSWORD: ${DB_RO_PASSWORD}
+      TZ: America/Lima
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--default-time-zone=-05:00", "--max-connections=100", "--innodb-buffer-pool-size=256M"]
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysqladmin ping -h localhost -uroot --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    logging: *logging
+
+  java:
+    build: ./java-reservas
+    container_name: stylepro-java
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy, required: false }
+    environment:
+      <<: *db-env
+      SPRING_PROFILES_ACTIVE: mysql
+      DB_URL: jdbc:mysql://${DB_HOST:-mysql}:${DB_PORT:-3306}/${DB_NAME:-stylepro}?serverTimezone=America/Lima&allowPublicKeyRetrieval=true&useSSL=${DB_SSL:-false}
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_KEY: ${INTERNAL_KEY}
+      APP_SEED: ${APP_SEED:-false}
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+      TZ: America/Lima
+    volumes: ["./logs/java:/app/logs"]
+    mem_limit: 768m
+    logging: *logging
+
+  python:
+    build: ./python-reportes
+    container_name: stylepro-python
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy, required: false }
+    environment:
+      DB_URL: mysql+pymysql://${DB_RO_USER:-stylepro_ro}:${DB_RO_PASSWORD}@${DB_HOST:-mysql}:${DB_PORT:-3306}/${DB_NAME:-stylepro}?charset=utf8mb4
+      JWT_SECRET: ${JWT_SECRET}
+      LOG_LEVEL: INFO
+      TZ: America/Lima
+    mem_limit: 256m
+    logging: *logging
+
+  csharp:
+    build: ./csharp-admin
+    container_name: stylepro-csharp
+    restart: unless-stopped
+    depends_on:
+      mysql: { condition: service_healthy, required: false }
+    environment:
+      <<: *db-env
+      DB_SSLMODE: ${DB_SSLMODE:-None}
+      JWT_SECRET: ${JWT_SECRET}
+      TZ: America/Lima
+    mem_limit: 256m
+    logging: *logging
+
+  gateway:
+    build: ./gateway-node
+    container_name: stylepro-gateway
+    restart: unless-stopped
+    depends_on:
+      java: { condition: service_healthy }
+      python: { condition: service_healthy }
+      csharp: { condition: service_healthy }
+    environment:
+      <<: *db-env
+      NODE_ENV: production
+      PORT: "3000"
+      JAVA_URL: http://java:8080
+      PYTHON_URL: http://python:8000
+      CSHARP_URL: http://csharp:5000
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_KEY: ${INTERNAL_KEY}
+      CORS_ORIGINS: ${CORS_ORIGINS}
+      CULQI_MODE: ${CULQI_MODE:-mock}
+      CULQI_PUBLIC_KEY: ${CULQI_PUBLIC_KEY:-}
+      CULQI_SECRET_KEY: ${CULQI_SECRET_KEY:-}
+      CULQI_WEBHOOK_SECRET: ${CULQI_WEBHOOK_SECRET:-}
+      WHATSAPP_MODE: ${WHATSAPP_MODE:-mock}
+      WHATSAPP_TOKEN: ${WHATSAPP_TOKEN:-}
+      WHATSAPP_PHONE_ID: ${WHATSAPP_PHONE_ID:-}
+      WHATSAPP_TEMPLATE: ${WHATSAPP_TEMPLATE:-stylepro_aviso}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      EMPRESA_RUC: ${EMPRESA_RUC:-00000000000}
+      EMPRESA_RAZON: ${EMPRESA_RAZON:-StylePro}
+      EMPRESA_DIRECCION: ${EMPRESA_DIRECCION:-}
+      TZ: America/Lima
+    mem_limit: 256m
+    logging: *logging
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: stylepro-nginx
+    restart: unless-stopped
+    depends_on: [gateway]
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+    logging: *logging
+
+  uptime-kuma:   # monitor de disponibilidad con alertas (panel solo local: acceder por túnel SSH)
+    image: louislam/uptime-kuma:1
+    container_name: stylepro-kuma
+    restart: unless-stopped
+    ports: ["127.0.0.1:3001:3001"]
+    volumes: ["kuma_data:/app/data"]
+    logging: *logging
+
+volumes:
+  mysql_data:
+  kuma_data:

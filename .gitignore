@@ -1,0 +1,14 @@
+.env
+node_modules/
+target/
+bin/
+obj/
+logs/
+__pycache__/
+.pytest_cache/
+*.pyc
+.venv/
+backups/
+*.log
+.vs/
+.idea/

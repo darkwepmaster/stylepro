@@ -1,0 +1,12 @@
+# Opcional: Prometheus para recolectar métricas de los servicios (red interna de Docker).
+# Uso: agregar un servicio "prometheus" (image: prom/prometheus) montando este archivo en /etc/prometheus/prometheus.yml,
+# y "grafana" (image: grafana/grafana) con Prometheus como fuente de datos. Paneles sugeridos: JVM (Micrometer), latencia p95 y pagos.
+global: { scrape_interval: 30s }
+scrape_configs:
+  - job_name: gateway
+    static_configs: [{ targets: ['gateway:3000'] }]
+  - job_name: java
+    metrics_path: /actuator/prometheus
+    static_configs: [{ targets: ['java:8080'] }]
+  - job_name: python
+    static_configs: [{ targets: ['python:8000'] }]
